@@ -1,1 +1,103 @@
+name: Sync Upstream and Patch Anti-Leak DNS
 
+on:
+  schedule:
+    - cron: '15 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          ref: release
+          fetch-depth: 0
+
+      - name: Sync latest upstream release branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever.git || git remote set-url upstream https://github.com/Johnshall/Shadowrocket-ADBlock-Rules-Forever.git
+          git fetch upstream release
+          git checkout upstream/release -- .
+          if [ -d .github/workflows ]; then
+            git checkout HEAD -- .github/workflows
+          fi
+
+      - name: Patch DNS settings and GEOIP rules across all .conf files
+        run: |
+          python3 - << 'PYEOF'
+          import pathlib, re
+
+          DNS_TARGET = "dns-server = https://1.1.1.1/dns-query,https://dns.google/dns-query"
+          DIRECT_DNS_TARGET = "direct-dns-server = 223.5.5.5"
+          FALLBACK_DNS_TARGET = "fallback-dns-server ="
+
+          conf_files = sorted(pathlib.Path(".").rglob("*.conf"))
+          print(f"Processing {len(conf_files)} .conf files...")
+
+          for path in conf_files:
+              raw = path.read_text(encoding="utf-8", errors="replace")
+              newline = "\r\n" if "\r\n" in raw else "\n"
+              trailing_nl = raw.endswith("\n")
+              lines = raw.splitlines()
+
+              in_general = False
+              has_active_direct_dns = False
+              new_lines = []
+              general_insert_idx = None
+
+              for line in lines:
+                  stripped = line.strip()
+                  if re.match(r'^\[.*\]$', stripped):
+                      if in_general and not has_active_direct_dns and general_insert_idx is None:
+                          general_insert_idx = len(new_lines)
+                      in_general = (stripped.lower() == "[general]")
+
+                  if not stripped.startswith("#") and not stripped.startswith(";"):
+                      if re.match(r'^dns-server\s*=', stripped):
+                          new_lines.append(DNS_TARGET)
+                          if in_general and general_insert_idx is None:
+                              general_insert_idx = len(new_lines)
+                          continue
+                      if re.match(r'^direct-dns-server\s*=', stripped):
+                          new_lines.append(DIRECT_DNS_TARGET)
+                          if in_general:
+                              has_active_direct_dns = True
+                          continue
+                      if re.match(r'^fallback-dns-server\s*=', stripped):
+                          new_lines.append(FALLBACK_DNS_TARGET)
+                          continue
+                      if stripped.startswith("GEOIP,CN,DIRECT"):
+                          parts = [p.strip() for p in stripped.split(",")]
+                          if "no-resolve" not in parts:
+                              line = f"{stripped},no-resolve"
+
+                  new_lines.append(line)
+
+              if not has_active_direct_dns:
+                  if general_insert_idx is not None:
+                      new_lines.insert(general_insert_idx, DIRECT_DNS_TARGET)
+                  elif in_general:
+                      new_lines.append(DIRECT_DNS_TARGET)
+
+              updated = newline.join(new_lines) + (newline if trailing_nl else "")
+              if updated != raw:
+                  path.write_text(updated, encoding="utf-8")
+                  print(f"Patched: {path}")
+          PYEOF
+
+      - name: Commit and push if changed
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore: sync upstream release and patch anti-leak DNS"
+            git push origin release
+          fi
