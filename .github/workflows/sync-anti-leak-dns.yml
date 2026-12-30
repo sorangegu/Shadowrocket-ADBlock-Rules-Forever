@@ -37,6 +37,7 @@ jobs:
           DNS_TARGET = "dns-server = https://1.1.1.1/dns-query,https://dns.google/dns-query"
           DIRECT_DNS_TARGET = "direct-dns-server = 223.5.5.5"
           FALLBACK_DNS_TARGET = "fallback-dns-server ="
+          PRIVATE_IP_TARGET = "private-ip-answer = true"
 
           conf_files = sorted(pathlib.Path(".").rglob("*.conf"))
           print(f"Processing {len(conf_files)} .conf files...")
@@ -47,17 +48,21 @@ jobs:
               trailing_nl = raw.endswith("\n")
               lines = raw.splitlines()
 
+              has_general = False
               in_general = False
               has_active_direct_dns = False
+              has_active_private_ip = False
               new_lines = []
               general_insert_idx = None
 
               for line in lines:
                   stripped = line.strip()
                   if re.match(r'^\[.*\]$', stripped):
-                      if in_general and not has_active_direct_dns and general_insert_idx is None:
+                      if in_general and general_insert_idx is None:
                           general_insert_idx = len(new_lines)
                       in_general = (stripped.lower() == "[general]")
+                      if in_general:
+                          has_general = True
 
                   if not stripped.startswith("#") and not stripped.startswith(";"):
                       if re.match(r'^dns-server\s*=', stripped):
@@ -73,6 +78,11 @@ jobs:
                       if re.match(r'^fallback-dns-server\s*=', stripped):
                           new_lines.append(FALLBACK_DNS_TARGET)
                           continue
+                      if re.match(r'^private-ip-answer\s*=', stripped):
+                          new_lines.append(PRIVATE_IP_TARGET)
+                          if in_general:
+                              has_active_private_ip = True
+                          continue
                       if stripped.startswith("GEOIP,CN,DIRECT"):
                           parts = [p.strip() for p in stripped.split(",")]
                           if "no-resolve" not in parts:
@@ -80,11 +90,16 @@ jobs:
 
                   new_lines.append(line)
 
-              if not has_active_direct_dns:
-                  if general_insert_idx is not None:
-                      new_lines.insert(general_insert_idx, DIRECT_DNS_TARGET)
-                  elif in_general:
-                      new_lines.append(DIRECT_DNS_TARGET)
+              if has_general:
+                  if general_insert_idx is None:
+                      general_insert_idx = len(new_lines)
+                  inserts = []
+                  if not has_active_direct_dns:
+                      inserts.append(DIRECT_DNS_TARGET)
+                  if not has_active_private_ip:
+                      inserts.append(PRIVATE_IP_TARGET)
+                  for offset, ins in enumerate(inserts):
+                      new_lines.insert(general_insert_idx + offset, ins)
 
               updated = newline.join(new_lines) + (newline if trailing_nl else "")
               if updated != raw:
