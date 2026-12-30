@@ -38,6 +38,7 @@ jobs:
           DIRECT_DNS_TARGET = "direct-dns-server = 223.5.5.5"
           FALLBACK_DNS_TARGET = "fallback-dns-server ="
           PRIVATE_IP_TARGET = "private-ip-answer = true"
+          DNS_FALLBACK_SYS_TARGET = "dns-fallback-system = false"
 
           conf_files = sorted(pathlib.Path(".").rglob("*.conf"))
           print(f"Processing {len(conf_files)} .conf files...")
@@ -52,6 +53,7 @@ jobs:
               in_general = False
               has_active_direct_dns = False
               has_active_private_ip = False
+              has_active_dns_fallback_sys = False
               new_lines = []
               general_insert_idx = None
 
@@ -83,6 +85,11 @@ jobs:
                           if in_general:
                               has_active_private_ip = True
                           continue
+                      if re.match(r'^dns-fallback-system\s*=', stripped):
+                          new_lines.append(DNS_FALLBACK_SYS_TARGET)
+                          if in_general:
+                              has_active_dns_fallback_sys = True
+                          continue
                       if stripped.startswith("GEOIP,CN,DIRECT"):
                           parts = [p.strip() for p in stripped.split(",")]
                           if "no-resolve" not in parts:
@@ -98,6 +105,8 @@ jobs:
                       inserts.append(DIRECT_DNS_TARGET)
                   if not has_active_private_ip:
                       inserts.append(PRIVATE_IP_TARGET)
+                  if not has_active_dns_fallback_sys:
+                      inserts.append(DNS_FALLBACK_SYS_TARGET)
                   for offset, ins in enumerate(inserts):
                       new_lines.insert(general_insert_idx + offset, ins)
 
