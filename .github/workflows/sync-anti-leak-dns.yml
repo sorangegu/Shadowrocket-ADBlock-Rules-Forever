@@ -39,6 +39,7 @@ jobs:
           FALLBACK_DNS_TARGET = "fallback-dns-server ="
           PRIVATE_IP_TARGET = "private-ip-answer = true"
           DNS_FALLBACK_SYS_TARGET = "dns-fallback-system = false"
+          REQUIRED_MITM_HOSTS = ["pic.dyapis.cn", "h5.dyapis.cn"]
 
           conf_files = sorted(pathlib.Path(".").rglob("*.conf"))
           print(f"Processing {len(conf_files)} .conf files...")
@@ -109,6 +110,51 @@ jobs:
                       inserts.append(DNS_FALLBACK_SYS_TARGET)
                   for offset, ins in enumerate(inserts):
                       new_lines.insert(general_insert_idx + offset, ins)
+
+              # Patch [MITM] section if present
+              mitm_start = None
+              mitm_end = len(new_lines)
+              for idx, l in enumerate(new_lines):
+                  st = l.strip()
+                  if re.match(r'^\[.*\]$', st):
+                      if st.lower() == "[mitm]":
+                          mitm_start = idx
+                      elif mitm_start is not None:
+                          mitm_end = idx
+                          break
+              if mitm_start is not None:
+                  has_enable = False
+                  has_h2 = False
+                  has_hostname = False
+                  for idx in range(mitm_start + 1, mitm_end):
+                      st = new_lines[idx].strip()
+                      if not st or st.startswith("#") or st.startswith(";"):
+                          continue
+                      if re.match(r'^enable\s*=', st, re.I):
+                          new_lines[idx] = "enable = true"
+                          has_enable = True
+                      elif re.match(r'^h2\s*=', st, re.I):
+                          new_lines[idx] = "h2 = true"
+                          has_h2 = True
+                      elif re.match(r'^hostname\s*=', st, re.I):
+                          has_hostname = True
+                          rhs = st.split("=", 1)[1].strip()
+                          hosts = [h.strip() for h in rhs.split(",") if h.strip()]
+                          existing_lower = {h.lower() for h in hosts}
+                          for req_host in REQUIRED_MITM_HOSTS:
+                              if req_host.lower() not in existing_lower:
+                                  hosts.append(req_host)
+                                  existing_lower.add(req_host.lower())
+                          new_lines[idx] = "hostname = " + ",".join(hosts)
+                  mitm_inserts = []
+                  if not has_enable:
+                      mitm_inserts.append("enable = true")
+                  if not has_h2:
+                      mitm_inserts.append("h2 = true")
+                  if not has_hostname:
+                      mitm_inserts.append("hostname = " + ",".join(REQUIRED_MITM_HOSTS))
+                  for offset, ins in enumerate(mitm_inserts):
+                      new_lines.insert(mitm_start + 1 + offset, ins)
 
               updated = newline.join(new_lines) + (newline if trailing_nl else "")
               if updated != raw:
